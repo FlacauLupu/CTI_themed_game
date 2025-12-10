@@ -1,0 +1,45 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>WS Frontend Stub</title>
+    <style>
+      body { margin:0; font-family: Arial; }
+      canvas { display:block; background:#66bb66; }
+      #status { position:fixed; top:8px; left:8px; background:#fff; padding:6px; border-radius:4px; }
+    </style>
+  </head>
+  <body>
+    <div id="status">Disconnected</div>
+    <canvas id="c"></canvas>
+    <script>
+      const url = 'ws://localhost:8765';
+      const status = document.getElementById('status');
+      const canvas = document.getElementById('c');
+      const ctx = canvas.getContext('2d');
+      function resize(){ canvas.width = window.innerWidth; canvas.height = window.innerHeight }
+      window.addEventListener('resize', resize); resize();
+
+      const ws = new WebSocket(url);
+      ws.onopen = ()=>{ status.textContent = 'Connected'; };
+      ws.onclose = ()=>{ status.textContent = 'Disconnected'; };
+      ws.onerror = (e)=>{ status.textContent = 'Error'; console.error(e); };
+
+      let last = 0;
+      canvas.addEventListener('mousemove', (ev)=>{
+        const x = ev.clientX / canvas.width;
+        const y = ev.clientY / canvas.height;
+        const msg = { type:'pointer', hand:1, x:x, y:y, pinch:false };
+        if(ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
+      });
+
+      // draw a simple cursor for local feedback
+      function loop(t){
+        ctx.clearRect(0,0,canvas.width,canvas.height);
+        // nothing fancy, user moves mouse to send pointer
+        requestAnimationFrame(loop);
+      }
+      requestAnimationFrame(loop);
+    </script>
+  </body>
+</html>

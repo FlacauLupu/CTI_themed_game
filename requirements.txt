@@ -1,0 +1,4 @@
+pygame-ce
+websockets
+opencv-python
+mediapipe
