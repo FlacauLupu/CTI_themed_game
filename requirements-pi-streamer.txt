@@ -1,0 +1,4 @@
+# Python 3.13 environment for Pi camera streaming
+# Install using: python3.13 -m pip install -r requirements-pi-streamer.txt
+picamera2
+websockets

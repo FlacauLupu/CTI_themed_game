@@ -1,29 +1,34 @@
-"""Hand tracker that uses MediaPipe Hands + OpenCV and sends pointer/pinch events
-to the game WebSocket server at ws://localhost:8765.
+"""MediaPipe-based hand tracker that forwards pointer/pinch events to the
+game WebSocket server at ws://localhost:8765.
 
-Usage:
-  python tools\hand_tracker.py
+Two-stage pipeline for Raspberry Pi 4B:
+    1) Run `tools/pi_camera_streamer.py` with Python 3.13 to stream JPEG frames
+         from the Pi Camera Module 2 over WebSocket (no MediaPipe dependency).
+    2) Run this `hand_tracker.py` with Python 3.11 to receive the stream,
+         perform MediaPipe hand tracking, and forward events to the game server.
 
-Notes:
- - Ensure `mediapipe`, `opencv-python` and `websockets` are installed (see `requirements.txt`).
- - The script opens your default camera (device 0). Pass `--camera N` to change.
- - It sends messages of the form:
+Windows/dev mode still works with a local OpenCV camera (default).
+
+Usage (tracking on Python 3.11):
+    python tools\hand_tracker.py --input-mode camera --camera 0
+    python tools\hand_tracker.py --input-mode stream --stream-uri ws://<pi>:9000
+
+The tracker emits messages like:
     {"type":"pointer","hand":1,"x":0.42,"y":0.73,"pinch":false}
-
-This file is designed to be simple to run on Windows for development and
-can be adapted for Raspberry Pi (lower resolution, smaller models) later.
 """
 import argparse
 import asyncio
 import json
 import math
+import queue
 from collections import deque, Counter
 import statistics
 import threading
 import time
-from typing import Optional
+from typing import Iterable, Optional
 
 import cv2
+import numpy as np
 import mediapipe as mp
 import websockets
 
@@ -31,7 +36,9 @@ import websockets
 def parse_args():
     p = argparse.ArgumentParser()
     p.add_argument("--uri", default="ws://localhost:8765", help="WebSocket URI for game server")
-    p.add_argument("--camera", type=int, default=0, help="Camera device index")
+    p.add_argument("--input-mode", choices=["camera", "stream"], default="camera", help="Frame source: local camera (OpenCV) or WebSocket stream")
+    p.add_argument("--camera", type=int, default=0, help="Camera device index (when input-mode=camera)")
+    p.add_argument("--stream-uri", default="ws://localhost:9000", help="WebSocket URI for JPEG frame stream (when input-mode=stream)")
     p.add_argument("--pinch-threshold", type=float, default=0.25, help="Normalized distance threshold for pinch detection")
     p.add_argument("--smooth-frames", type=int, default=5, help="Number of frames to median-smooth the pinch score")
     p.add_argument("--dynamic-factor", type=float, default=0.6, help="Factor for adaptive threshold relative to baseline")
@@ -51,12 +58,124 @@ def _pixel_dist(a_x, a_y, b_x, b_y):
     return math.hypot(a_x - b_x, a_y - b_y)
 
 
-def capture_loop(cam_index: int, queue: "asyncio.Queue[dict]", stop_event: threading.Event, pinch_threshold: float, show: bool, loop: Optional[asyncio.AbstractEventLoop], smooth_frames: int = 5, dynamic_factor: float = 0.6, debounce_frames: int = 3, focus_primary: bool = False, primary_mode: str = "closest", primary_history: int = 5):
+class FrameSource:
+    """Abstract frame source that yields BGR frames for processing."""
+
+    def __init__(self, stop_event: threading.Event):
+        self.stop_event = stop_event
+
+    def start(self):
+        """Start acquisition (optional for subclasses)."""
+
+    def frames(self) -> Iterable[np.ndarray]:
+        raise NotImplementedError
+
+    def close(self):
+        """Release resources."""
+
+
+class OpenCVCameraSource(FrameSource):
+    def __init__(self, cam_index: int, stop_event: threading.Event):
+        super().__init__(stop_event)
+        self.cam_index = cam_index
+        self.cap: Optional[cv2.VideoCapture] = None
+
+    def start(self):
+        self.cap = cv2.VideoCapture(self.cam_index)
+        if not self.cap.isOpened():
+            raise RuntimeError(f"Failed to open camera {self.cam_index}")
+
+    def frames(self) -> Iterable[np.ndarray]:
+        assert self.cap is not None
+        while not self.stop_event.is_set():
+            ret, frame = self.cap.read()
+            if not ret:
+                print("Camera read failed")
+                break
+            yield frame
+
+    def close(self):
+        if self.cap is not None:
+            self.cap.release()
+
+
+class WebSocketFrameSource(FrameSource):
+    """Receive JPEG frames over WebSocket and expose them as BGR images."""
+
+    def __init__(self, uri: str, stop_event: threading.Event, max_queue: int = 2):
+        super().__init__(stop_event)
+        self.uri = uri
+        self.frame_queue: queue.Queue[np.ndarray] = queue.Queue(maxsize=max_queue)
+        self.thread: Optional[threading.Thread] = None
+
+    def start(self):
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
+
+    def _run(self):
+        asyncio.run(self._client())
+
+    async def _client(self):
+        backoff = 1.0
+        while not self.stop_event.is_set():
+            try:
+                async with websockets.connect(self.uri, ping_interval=20, ping_timeout=20, max_size=5 * 1024 * 1024) as ws:
+                    backoff = 1.0
+                    print("Frame stream connected", self.uri)
+                    async for msg in ws:
+                        if self.stop_event.is_set():
+                            break
+                        if isinstance(msg, (str, bytes, bytearray)):
+                            # metadata messages arrive as text; frames are bytes
+                            if isinstance(msg, str):
+                                # ignore/parse metadata if present
+                                continue
+                            frame = self._decode_jpeg(msg)
+                            if frame is None:
+                                continue
+                            if self.frame_queue.full():
+                                try:
+                                    self.frame_queue.get_nowait()
+                                except queue.Empty:
+                                    pass
+                            try:
+                                self.frame_queue.put_nowait(frame)
+                            except queue.Full:
+                                pass
+            except Exception as exc:
+                print("Frame stream disconnected, retrying:", exc)
+                await asyncio.sleep(backoff)
+                backoff = min(backoff * 2, 8.0)
+
+    def _decode_jpeg(self, payload: bytes) -> Optional[np.ndarray]:
+        try:
+            arr = np.frombuffer(payload, dtype=np.uint8)
+            frame = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+            return frame
+        except Exception:
+            return None
+
+    def frames(self) -> Iterable[np.ndarray]:
+        while not self.stop_event.is_set():
+            try:
+                frame = self.frame_queue.get(timeout=1.0)
+            except queue.Empty:
+                continue
+            yield frame
+
+    def close(self):
+        self.stop_event.set()
+        if self.thread is not None:
+            self.thread.join(timeout=1)
+
+
+def capture_loop(frame_source: FrameSource, queue: "asyncio.Queue[dict]", stop_event: threading.Event, pinch_threshold: float, show: bool, loop: Optional[asyncio.AbstractEventLoop], smooth_frames: int = 5, dynamic_factor: float = 0.6, debounce_frames: int = 3, focus_primary: bool = False, primary_mode: str = "closest", primary_history: int = 5):
     mp_hands = mp.solutions.hands
     hands = mp_hands.Hands(static_image_mode=False, max_num_hands=2, min_detection_confidence=0.5, min_tracking_confidence=0.5)
-    cap = cv2.VideoCapture(cam_index)
-    if not cap.isOpened():
-        print("Failed to open camera", cam_index)
+    try:
+        frame_source.start()
+    except Exception as exc:
+        print("Failed to start frame source:", exc)
         stop_event.set()
         return
 
@@ -73,11 +192,11 @@ def capture_loop(cam_index: int, queue: "asyncio.Queue[dict]", stop_event: threa
         # Main capture loop: read frames, run MediaPipe to detect hands,
         # compute pinch scores, debounce pinch events and enqueue pointer
         # and pinch_event messages onto the asyncio queue for the sender.
-        while not stop_event.is_set():
-            ret, frame = cap.read()
-            if not ret:
-                print("Camera read failed")
+        for frame in frame_source.frames():
+            if stop_event.is_set():
                 break
+            if frame is None:
+                continue
 
             # Correct mirrored camera image by flipping horizontally so
             # pointer coordinates align with the user's expectation (left
@@ -289,10 +408,13 @@ def capture_loop(cam_index: int, queue: "asyncio.Queue[dict]", stop_event: threa
                     stop_event.set()
                     break
     finally:
-        cap.release()
         if show:
             cv2.destroyAllWindows()
         hands.close()
+        try:
+            frame_source.close()
+        except Exception:
+            pass
 
 
 async def ws_sender(uri: str, queue: "asyncio.Queue[dict]", stop_event: threading.Event):
@@ -336,8 +458,14 @@ def main():
     queue: asyncio.Queue[dict] = asyncio.Queue()
     stop_event = threading.Event()
 
+    # Select frame source based on CLI.
+    if args.input_mode == "stream":
+        frame_source: FrameSource = WebSocketFrameSource(args.stream_uri, stop_event)
+    else:
+        frame_source = OpenCVCameraSource(args.camera, stop_event)
+
     loop_ref = loop
-    cap_thread = threading.Thread(target=capture_loop, args=(args.camera, queue, stop_event, args.pinch_threshold, args.show, loop_ref, args.smooth_frames, args.dynamic_factor, args.debounce_frames, args.focus_primary, args.primary_mode, args.primary_history), daemon=True)
+    cap_thread = threading.Thread(target=capture_loop, args=(frame_source, queue, stop_event, args.pinch_threshold, args.show, loop_ref, args.smooth_frames, args.dynamic_factor, args.debounce_frames, args.focus_primary, args.primary_mode, args.primary_history), daemon=True)
     cap_thread.start()
 
     try:

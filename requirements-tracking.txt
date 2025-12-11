@@ -1,0 +1,5 @@
+# Python 3.11 environment for MediaPipe tracking
+pygame-ce
+websockets
+opencv-python
+mediapipe
