@@ -21,6 +21,9 @@ class Player:
         self.rect = pygame.Rect(x, y, TILE_SIZE, TILE_SIZE)
         # direction: 0=up,1=right,2=down,3=left
         self.dir = 0
+        # remember spawn position for respawn on collision
+        self._spawn_x = x
+        self._spawn_y = y
 
     def move(self, dx, dy):
         # Move the player by integer tile offsets; the caller typically
@@ -53,3 +56,9 @@ class Player:
 
     def draw(self, win):
         win.blit(self.sprite, (self.x, self.y))
+
+    def respawn(self):
+        # Reset player to spawn position
+        self.x = self._spawn_x
+        self.y = self._spawn_y
+        self.rect.topleft = (self.x, self.y)

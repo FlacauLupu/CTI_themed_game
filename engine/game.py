@@ -117,6 +117,19 @@ class Game:
                         self.player.move(-1, 0)
                     if ev.key == pygame.K_RIGHT:
                         self.player.move(1, 0)
+                    # UI undo/redo shortcuts while building sequence
+                    if ev.key == pygame.K_u:
+                        try:
+                            if self.ui.undo():
+                                log.info("UI: undo performed")
+                        except Exception:
+                            pass
+                    if ev.key == pygame.K_r:
+                        try:
+                            if self.ui.redo():
+                                log.info("UI: redo performed")
+                        except Exception:
+                            pass
 
             # Update world and player. `world.update()` is kept for
             # compatibility but the world is advanced by `world.step()`
@@ -124,26 +137,35 @@ class Game:
             self.world.update()
             self.player.update()
 
-            # interpreter step
+            # Interpreter step: the interpreter now returns Command objects
+            # from `engine.commands`. If a Command is returned, execute it
+            # passing the `Game` instance so commands can operate on both
+            # player and world and trigger collision handling if needed.
             act = self.interpreter.step()
             if act is not None:
-                # handle interpreter actions: forward/rotateLeft/rotateRight/wait/loop
-                a = act.get("action")
-                if a == "forward":
-                    self.player.move_forward()
-                    # advance cars one step per player move
-                    try:
-                        self.world.step()
-                    except Exception:
-                        pass
-                elif a == "rotateLeft":
-                    self.player.rotate_left()
-                elif a == "rotateRight":
-                    self.player.rotate_right()
-                elif a == "move":
-                    dx = int(act.get("dx", 0))
-                    dy = int(act.get("dy", 0))
-                    self.player.move(dx, dy)
+                try:
+                    # Duck type: command executes against the game
+                    if hasattr(act, "execute"):
+                        act.execute(self)
+                    else:
+                        # Fallback for legacy dict actions (if any)
+                        a = act.get("action")
+                        if a == "forward":
+                            self.player.move_forward()
+                            try:
+                                self.world.step(self.player)
+                            except Exception:
+                                pass
+                        elif a == "rotateLeft":
+                            self.player.rotate_left()
+                        elif a == "rotateRight":
+                            self.player.rotate_right()
+                        elif a == "move":
+                            dx = int(act.get("dx", 0))
+                            dy = int(act.get("dy", 0))
+                            self.player.move(dx, dy)
+                except Exception:
+                    log.exception("Error executing command")
 
             # Render: clear, draw world, player, UI, cursors, then flip.
             # We draw UI after the world/player so it appears on top.
@@ -172,6 +194,20 @@ class Game:
         except Exception:
             pass
         pygame.quit()
+
+    def handle_collision(self, car):
+        # Handle collision consequence: simple respawn for now.
+        log.info("Collision with car: %s. Respawning player and cars.", getattr(car, 'sprite', '<car>'))
+        try:
+            # Reset cars to their initial positions
+            try:
+                self.world.respawn()
+            except Exception:
+                log.exception("Error respawning cars")
+            # Reset player to its spawn
+            self.player.respawn()
+        except Exception:
+            log.exception("Error handling collision")
 
     # network callbacks
     def _on_pointer(self, data):

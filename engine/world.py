@@ -32,31 +32,67 @@ class World:
 
     def _spawn_cars(self):
         cars = []
+        from .config import SCREEN_WIDTH
+
         for i, lane in enumerate(self.lanes):
+            # Determine lane direction:
+            # - first 2 lanes (i < 2): right->left (direction = -1)
+            # - last 2 lanes (i >= LANES - 2): left->right (direction = 1)
+            # - middle lanes: alternate direction for variety
+            if i < 2:
+                direction = -1
+            elif i >= len(self.lanes) - 2:
+                direction = 1
+            else:
+                direction = -1 if (i % 2) == 0 else 1
+
             for _ in range(CARS_PER_LANE):
                 sprite = random.choice(self.car_sprites)
                 car = Car(
                     lane_y=lane["y"],
                     speed=CAR_SPEEDS[i],
-                    sprite=sprite
+                    sprite=sprite,
+                    direction=direction,
                 )
-                # randomize starting x so cars spread
-                # Randomize starting x so cars are spread across the lane;
-                # the hard-coded 720 is the screen width constant used for
-                # spawn range — it's acceptable here as a convenience.
-                car.x = random.randint(-3 * TILE_SIZE, 720)
+                # randomize starting x so cars are spread across the lane
+                if direction >= 0:
+                    # moving left->right: start a bit off the left edge
+                    car.x = random.randint(-3 * TILE_SIZE, int(SCREEN_WIDTH * 0.5))
+                else:
+                    # moving right->left: start off the right edge so cars
+                    # travel into the screen from the right
+                    car.x = random.randint(int(SCREEN_WIDTH * 0.5), SCREEN_WIDTH + 3 * TILE_SIZE)
+
+                car._spawn_x = car.x
                 car.rect.topleft = (car.x, car.y)
                 cars.append(car)
         return cars
+
+    def respawn(self):
+        # Reset all cars to their original spawn X positions.
+        for car in self.cars:
+            try:
+                car.x = getattr(car, "_spawn_x", car.x)
+                car.rect.topleft = (car.x, car.y)
+            except Exception:
+                # keep robust if a car lacks attributes
+                pass
 
     def update(self):
         # kept for compatibility; does nothing so cars don't move every frame
         pass
 
-    def step(self):
-        # advance cars once (called when player moves)
-        for car in self.cars:
-            car.step()
+    def step(self, player=None):
+        # Advance cars once (called when player moves). We use a simple
+        # chain of responsibility to move cars and then check for
+        # collisions with the provided `player` (if any).
+        from .chain import MoveCarsHandler, CollisionHandler
+
+        move_handler = MoveCarsHandler()
+        coll_handler = move_handler.set_next(CollisionHandler())
+
+        context = {"world": self, "player": player}
+        return move_handler.handle(context)
 
     def draw(self, win):
         for lane in self.lanes:

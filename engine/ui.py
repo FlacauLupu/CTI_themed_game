@@ -43,6 +43,10 @@ class UI:
         # current constructed sequence
         self.sequence: List[dict] = []
 
+        # Memento stacks for undo/redo while building the sequence
+        self._undo_stack: List[List[dict]] = []
+        self._redo_stack: List[List[dict]] = []
+
         # hovered block id
         self.hovered: Optional[str] = None
 
@@ -111,6 +115,9 @@ class UI:
         # pinch while hovering: add block or clear
         if self.hovered is None:
             return None
+        # Save state for undo before mutating the sequence
+        self._save_state_for_undo()
+
         b = next((bb for bb in self.blocks if bb.id == self.hovered), None)
         if b is None:
             return None
@@ -121,7 +128,32 @@ class UI:
             return {"type": "ui", "action": "run"}
         # add a shallow copy of payload
         self.sequence.append(b.payload.copy())
+        # Clear redo stack on new action
+        self._redo_stack.clear()
         return {"type": "ui", "action": "added", "block": b.id}
+
+    def _save_state_for_undo(self):
+        # push a shallow copy of current sequence to undo stack
+        self._undo_stack.append([s.copy() for s in self.sequence])
+        # bound undo history to reasonable size
+        if len(self._undo_stack) > 50:
+            self._undo_stack.pop(0)
+
+    def undo(self):
+        if not self._undo_stack:
+            return False
+        # save current state to redo stack
+        self._redo_stack.append([s.copy() for s in self.sequence])
+        self.sequence = self._undo_stack.pop()
+        return True
+
+    def redo(self):
+        if not self._redo_stack:
+            return False
+        # save current state to undo stack
+        self._undo_stack.append([s.copy() for s in self.sequence])
+        self.sequence = self._redo_stack.pop()
+        return True
 
     def clear_sequence(self):
         self.sequence.clear()
