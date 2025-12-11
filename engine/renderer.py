@@ -65,4 +65,6 @@ class Renderer:
             # obscure game elements.
             pygame.draw.circle(self.win, outline, (x, y), 8)
             pygame.draw.circle(self.win, fill, (x, y), 6)
-        pygame.display.flip()
+        # NOTE: do not flip here. The main loop is responsible for a
+        # single `pygame.display.flip()` per frame so overlays (game-over)
+        # drawn after cursor rendering are shown consistently.

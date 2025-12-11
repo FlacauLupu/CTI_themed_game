@@ -27,10 +27,31 @@ class Handler:
 class MoveCarsHandler(Handler):
     def handle(self, context: dict) -> Optional[dict]:
         world = context.get("world")
-        # Move each car by one step (tile-based)
+        player = context.get("player")
+        # Move each car by its speed in tile-steps and check for
+        # collisions after each intermediate tile move so that fast
+        # cars cannot skip over the player.
         for car in getattr(world, "cars", []):
-            car.step()
-        # Continue chain
+            try:
+                steps = abs(int(car.speed))
+                direction = 1 if getattr(car, "direction", 1) >= 0 else -1
+                for _ in range(steps):
+                    # perform one tile step (do NOT wrap automatically)
+                    car.tile_x += direction
+
+                    # update rect from tile coords
+                    from .config import TILE_SIZE
+
+                    car.rect.topleft = (car.tile_x * TILE_SIZE, car.tile_y * TILE_SIZE)
+
+                    # check collision immediately
+                    if player is not None and player.rect.colliderect(car.rect):
+                        return {"collision": True, "car": car}
+            except Exception:
+                # keep loop robust - skip problematic car
+                continue
+
+        # Continue chain only if no collision occurred during moves
         return super().handle(context)
 
 

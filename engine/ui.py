@@ -32,6 +32,7 @@ class UI:
             Block("forward", "Move Forward", {"action": "forward"}),
             Block("left", "Rotate Left", {"action": "rotateLeft"}),
             Block("right", "Rotate Right", {"action": "rotateRight"}),
+            Block("rewind", "Rewind", {"action": "rewind"}),
             Block("repeat3", "Repeat x3", {"action": "loop", "count": 3}),
             Block("run", "Run Sequence", {"action": "run"}),
             Block("clear", "Clear Sequence", {"action": "clear"}),
@@ -126,6 +127,9 @@ class UI:
             return {"type": "ui", "action": "cleared"}
         if b.id == "run":
             return {"type": "ui", "action": "run"}
+        if b.id == "rewind":
+            # Rewind is an immediate UI action (do not add to sequence)
+            return {"type": "ui", "action": "rewind"}
         # add a shallow copy of payload
         self.sequence.append(b.payload.copy())
         # Clear redo stack on new action
